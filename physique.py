@@ -95,6 +95,27 @@ def resolution_ppm(ar, am, biais, sigma_phi_rad, C0, h=0.5, **kw):
     return sensibilite_phase(ar, am, d) * sigma_phi_rad / abs(dP_dC)
 
 
+def pente_phase_ppm(C0, h=0.5, **kw):
+    """d(dphi_CuO)/dC en rad/ppm (différence centrée)."""
+    return (dphi_cuo(C0 + h, **kw) - dphi_cuo(C0 - h, **kw)) / (2 * h)
+
+
+def resolution_phase_ppm(sigma_phi_rad, C0, h=0.5, **kw):
+    """Bruit de phase seul : sigma_C = sigma_phi / |d(dphi)/dC|. Ne dépend PAS du biais."""
+    s = abs(pente_phase_ppm(C0, h, **kw))
+    return np.inf if (not np.isfinite(s) or s < 1e-15) else sigma_phi_rad / s
+
+
+def resolution_detecteur_ppm(ar, am, biais, sigma_P, C0, h=0.5, **kw):
+    """Bruit du détecteur de puissance (sigma_P, en unités de P0) : sigma_C = sigma_P / |dP/dC|.
+    dP/dC = -(ar am / 2) sin(dphi_total) * d(dphi_CuO)/dC : minimal à la quadrature."""
+    pente = pente_phase_ppm(C0, h, **kw)
+    dP_dC = abs(0.5 * ar * am * np.sin(dphi_cuo(C0, **kw) + biais) * pente)
+    if not np.isfinite(dP_dC) or dP_dC < 1e-15:
+        return np.inf
+    return sigma_P / dP_dC
+
+
 if __name__ == "__main__":
     # Auto-tests rapides
     ph = np.linspace(0, 2 * np.pi, 3601)
@@ -116,4 +137,10 @@ if __name__ == "__main__":
     print(f"résolution (hyp. linéaire, quadrature) ≈ {s:.2f} ppm")
     sols = inverser(reponse_P(80.0, 1, 1, np.pi / 2, **kw), C, P)
     print("inversion de 80 ppm ->", sols)
+    sp = resolution_phase_ppm(np.deg2rad(BRUIT_PHASE_DEG), 100, **kw)
+    assert abs(sp - 0.04 / (3 / 200)) < 1e-6
+    for b in (5, 45, 90, 135, 175):
+        sd = resolution_detecteur_ppm(1, 1, np.deg2rad(b), 1e-4, 100, **kw)
+        print(f"biais {b:3d}° : sigma_C(phase)={sp:.2f} ppm  sigma_C(détecteur, 1e-4 P0)={sd:.2f} ppm")
+    assert resolution_detecteur_ppm(1, 1, np.pi / 2, 1e-4, 100, **kw) < resolution_detecteur_ppm(1, 1, np.deg2rad(10), 1e-4, 100, **kw)
     print("Tous les tests passent.")

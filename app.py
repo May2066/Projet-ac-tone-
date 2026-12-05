@@ -25,6 +25,12 @@ regime = sb.radio(
 sb.header("Interféromètre")
 ar = sb.slider("Amplitude voie référence aᵣ", 0.1, 1.0, 1.0, 0.05, key="ar")
 am = sb.slider("Amplitude voie mesure aₘ", 0.1, 1.0, 1.0, 0.05, key="am")
+sb.caption("Rapports prédéfinis (aᵣ = 1) :")
+_c = sb.columns(3)
+_c[0].button("aₘ = 1", key="p1", on_click=lambda: st.session_state.update(ar=1.0, am=1.0))
+_c[1].button("aₘ = 0,8", key="p08", on_click=lambda: st.session_state.update(ar=1.0, am=0.8))
+_c[2].button("aₘ = 0,5", key="p05", on_click=lambda: st.session_state.update(ar=1.0, am=0.5))
+sb.info(f"Rapport aₘ/aᵣ = **{am/ar:.2f}** · aᵣ/aₘ = **{ar/am:.2f}** · contraste V = **{ph.contraste(ar, am):.3f}**")
 biais = np.deg2rad(sb.slider("Biais de phase φ_b (°)", 0, 360, 90, 1, key="biais"))
 
 kw = {}
@@ -96,7 +102,7 @@ with tabs[2]:
     rows = []
     for r in (1.0, 0.8, 0.5):
         P = ph.puissance(1.0, r, phi)
-        ax.plot(np.rad2deg(phi), P, label=f"aᵣ/aₘ = {1/r:.2f}" if r != 1 else "aᵣ/aₘ = 1")
+        ax.plot(np.rad2deg(phi), P, label=f"aₘ/aᵣ = {r}")
         rows.append({"aₘ (aᵣ=1)": r, "Pmax": P.max(), "Pmin": P.min(),
                      "V numérique": (P.max()-P.min())/(P.max()+P.min()), "V formule": ph.contraste(1.0, r)})
     ax.set_xlabel("Δφ (°)"); ax.set_ylabel("Ps/P₀"); ax.set_ylim(-0.02, 1.02); ax.legend(); ax.grid(alpha=.3)
@@ -122,8 +128,11 @@ with tabs[3]:
     for b in (0, 90, 180):
         axs[1].plot(Cg, ph.puissance(ar, am, dphi_c + np.deg2rad(b)), lw=1, alpha=.6, label=f"biais {b}°")
     axs[1].plot(Cg, Pc, "k", lw=2, label="biais choisi"); axs[1].set_title("Ps(C)/P₀"); axs[1].legend(fontsize=7)
-    axs[2].plot(Cg, S_loc); axs[2].set_title("|dP/dC| (par ppm)")
+    smax = float(np.nanmax(S_loc)) * 1e4 if np.isfinite(S_loc).any() else 0.0
+    axs[2].plot(Cg, S_loc * 1e4); axs[2].set_ylim(0, max(smax * 1.25, 1.0))
+    axs[2].set_title("|dP/dC| (×10⁻⁴ par ppm)")
     for a in axs: a.set_xlabel("C (ppm)"); a.grid(alpha=.3)
+    fig.tight_layout()
     st.pyplot(fig)
     st.write(f"Test de cohérence : Δφ(200 ppm) = **{np.rad2deg(dphi_c[-1]):.3f}°** (cible publiée ≈ {ph.PHI_200_DEG}°) · "
              f"ΔP total 0→200 ppm = **{Pc[-1]-Pc[0]:+.5f}**")
@@ -140,19 +149,35 @@ with tabs[4]:
     rng = np.random.default_rng(st.number_input("Graine aléatoire", 0, 9999, 1))
     mono = ph.est_monotone(Pc)
     st.write("P(C) monotone sur la plage : " + ("**oui** → inversion unique." if mono else "**non** → inversion ambiguë."))
+    sigP_1e4 = st.slider("Bruit du détecteur de puissance σ_P (×10⁻⁴ P₀) · hypothèse illustrative, non publiée", 0.0, 10.0, 1.0, 0.1)
+    sigma_P = sigP_1e4 * 1e-4
     d_true = ph.dphi_cuo(c_true, **kw) + rng.normal(0, np.deg2rad(sigma_deg)) + biais
-    P_meas = float(ph.puissance(ar, am, d_true))
+    P_meas = float(ph.puissance(ar, am, d_true) + rng.normal(0, sigma_P))
     sols = ph.inverser(P_meas, Cg, Pc)
-    s_c = ph.resolution_ppm(ar, am, biais, np.deg2rad(sigma_deg), max(c_true, 1.0), **kw)
+    C_ref = max(c_true, 1.0)
+    s_phi = ph.resolution_phase_ppm(np.deg2rad(sigma_deg), C_ref, **kw)
+    s_det = ph.resolution_detecteur_ppm(ar, am, biais, sigma_P, C_ref, **kw)
+    s_tot = float(np.hypot(s_phi, s_det))
     st.write(f"P mesurée = **{P_meas:.6f}** · solutions : **{', '.join(f'{s:.1f}' for s in sols) if len(sols) else 'aucune'} ppm** · "
-             f"valeur vraie = {c_true:.1f} ppm · incertitude estimée σ_C ≈ **{s_c:.2f} ppm**")
-    st.caption("σ_C = S_φ·σ_φ / |dP/dC|. Valable seulement si la forme de Δφ(C) est correcte : "
-               "avec un seul point publié, la précision réelle reste indéterminée.")
-    bs = np.deg2rad(np.arange(10, 351, 10))
-    sc = [ph.resolution_ppm(ar, am, b, np.deg2rad(sigma_deg), 100.0, **kw) for b in bs]
-    fig, ax = plt.subplots(figsize=(9, 3))
-    ax.semilogy(np.rad2deg(bs), sc); ax.set_xlabel("biais (°)"); ax.set_ylabel("σ_C à 100 ppm"); ax.grid(alpha=.3)
-    st.pyplot(fig)
+             f"valeur vraie = {c_true:.1f} ppm")
+    if not np.isfinite(s_phi):
+        st.info("Pas de réponse du capteur dans ce régime : le dosage est impossible.")
+    else:
+        st.write(f"Incertitude estimée : σ_C(phase) ≈ **{s_phi:.2f} ppm** · σ_C(détecteur) ≈ **{s_det:.2f} ppm** · total ≈ **{s_tot:.2f} ppm**")
+        st.caption("σ_C(phase) = σ_φ / |dΔφ/dC| ne dépend pas du biais. σ_C(détecteur) = σ_P / |dP/dC| est minimal à la quadrature. "
+                   "Valable seulement si la forme de Δφ(C) est correcte : avec un seul point publié, la précision réelle reste indéterminée.")
+        bs = np.deg2rad(np.arange(5, 356, 5))
+        sd = np.array([ph.resolution_detecteur_ppm(ar, am, b, sigma_P, C_ref, **kw) for b in bs])
+        sd = np.maximum(sd, 1e-9)
+        tot = np.hypot(s_phi, sd)
+        fig, ax = plt.subplots(figsize=(9, 3.2))
+        ax.semilogy(np.rad2deg(bs), np.full_like(bs, s_phi), label="bruit de phase seul (constant)")
+        ax.semilogy(np.rad2deg(bs), sd, label="bruit du détecteur seul")
+        ax.semilogy(np.rad2deg(bs), tot, "k", lw=2, label="total")
+        ax.axvline(np.rad2deg(biais), color="gray", ls=":", label="biais choisi")
+        ax.set_xlabel("biais (°)"); ax.set_ylabel(f"σ_C à {C_ref:.0f} ppm (ppm)"); ax.set_ylim(top=100)
+        ax.legend(fontsize=7); ax.grid(alpha=.3)
+        st.pyplot(fig)
 
 # ---------------- F ----------------
 with tabs[5]:
